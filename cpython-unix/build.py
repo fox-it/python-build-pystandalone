@@ -210,6 +210,11 @@ def add_target_env(env, build_platform, target_triple, build_env, build_options)
     else:
         raise Exception("unhandled build platform: %s" % build_platform)
 
+    if "debug" in build_options and "-linux-" in target_triple:
+        # Fortification requires optimization and is ineffective with debug's -O0. Keep this last
+        # so it overrides any configured fortification level.
+        extra_target_cflags.append("-U_FORTIFY_SOURCE")
+
     env["EXTRA_HOST_CFLAGS"] = " ".join(extra_host_cflags)
     env["EXTRA_HOST_LDFLAGS"] = " ".join(extra_host_ldflags)
     env["EXTRA_TARGET_CFLAGS"] = " ".join(extra_target_cflags)
@@ -842,6 +847,10 @@ def build_cpython(
             "TOOLCHAIN": "clang-%s" % host_platform,
         }
 
+        # Use modern kernel UAPI headers without changing the target's libc.
+        if linux_uapi_include_arch := settings.get("linux_uapi_include_arch"):
+            env["LINUX_UAPI_INCLUDE_ARCH"] = linux_uapi_include_arch
+
         # Set environment variables allowing convenient testing for Python
         # version ranges.
         for v in ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15"):
@@ -1169,6 +1178,7 @@ def main():
             "libffi-3.3",
             "libffi",
             "libpthread-stubs",
+            "linux-uapi",
             "m4",
             "mpdecimal",
             "ncurses",

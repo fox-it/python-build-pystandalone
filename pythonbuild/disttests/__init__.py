@@ -239,7 +239,7 @@ os91j5H7o/zhdI/JAgMBAAE=
     def test_sqlite(self):
         import sqlite3
 
-        self.assertEqual(sqlite3.sqlite_version_info, (3, 50, 4))
+        self.assertEqual(sqlite3.sqlite_version_info, (3, 53, 1))
 
         # Optional SQLite3 features are enabled.
         conn = sqlite3.connect(":memory:")
@@ -314,11 +314,31 @@ os91j5H7o/zhdI/JAgMBAAE=
         if os.name == "nt" and sys.version_info[0:2] < (3, 11):
             wanted_version = (1, 1, 1, 23, 15)
         else:
-            wanted_version = (3, 5, 0, 6, 0)
+            wanted_version = (3, 5, 0, 7, 0)
 
         self.assertEqual(ssl.OPENSSL_VERSION_INFO, wanted_version)
 
         ssl.create_default_context()
+
+    @unittest.skipIf(os.name != "nt", "Windows-specific OpenSSL uplink regression")
+    def test_ssl_with_keylogfile(self):
+        # Validate that a SSLContext can be created when SSLKEYLOGFILE is set
+        # https://github.com/astral-sh/python-build-standalone/issues/640
+        import ssl
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            keylog_path = str(Path(td) / "sslkeylog.log")
+            original_keylog_path = os.environ.get("SSLKEYLOGFILE")
+            os.environ["SSLKEYLOGFILE"] = keylog_path
+            try:
+                context = ssl.create_default_context()
+                self.assertEqual(context.keylog_filename, keylog_path)
+                del context
+            finally:
+                if original_keylog_path is None:
+                    os.environ.pop("SSLKEYLOGFILE", None)
+                else:
+                    os.environ["SSLKEYLOGFILE"] = original_keylog_path
 
     @unittest.skipIf(
         sys.version_info[:2] < (3, 13),
@@ -423,6 +443,98 @@ os91j5H7o/zhdI/JAgMBAAE=
 
         with self.subTest(msg="weird argv[0]"):
             assertPythonWorks(sys.executable, argv0="/dev/null")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux-specific socket constant")
+    # TODO(jjh) remove when musl builds use a sysroot
+    @unittest.skipIf(
+        os.environ["TARGET_TRIPLE"].endswith("-musl"),
+        "kernel headers not available in musl",
+    )
+    def test_socket_af_vsock(self):
+        import socket
+
+        self.assertTrue(hasattr(socket, "AF_VSOCK"))
+        self.assertEqual(socket.AF_VSOCK, 40)
+
+    @unittest.skipUnless(
+        "-linux-gnu" in os.environ["TARGET_TRIPLE"],
+        "modern kernel UAPI headers are currently enabled for Linux GNU targets",
+    )
+    def test_os_pidfd_open(self):
+        self.assertTrue(hasattr(os, "pidfd_open"))
+
+    @unittest.skipUnless(
+        "-linux-gnu" in os.environ["TARGET_TRIPLE"],
+        "memfd_create weak linking is enabled for Linux GNU targets",
+    )
+    def test_os_memfd_create(self):
+        import ctypes
+        import errno
+
+        libc = ctypes.CDLL(None)
+        libc_has_memfd_create = hasattr(libc, "memfd_create")
+        self.assertEqual(hasattr(os, "memfd_create"), libc_has_memfd_create)
+
+        if not libc_has_memfd_create:
+            return
+
+        try:
+            fd = os.memfd_create("python-build-standalone-test")
+        except OSError as exc:
+            if exc.errno == errno.ENOSYS:
+                self.skipTest("the runtime kernel does not support memfd_create")
+            raise
+
+        try:
+            os.write(fd, b"memfd_create")
+            os.lseek(fd, 0, os.SEEK_SET)
+            self.assertEqual(os.read(fd, 12), b"memfd_create")
+        finally:
+            os.close(fd)
+
+    def test_linux_uapi_not_in_sysconfig(self):
+        import sysconfig
+
+        for key, value in sysconfig.get_config_vars().items():
+            if isinstance(value, str):
+                with self.subTest(key=key):
+                    self.assertNotIn("linux-uapi", value)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux-specific prctl")
+    @unittest.skipIf(
+        "static" in os.environ["BUILD_OPTIONS"],
+        "cannot import libc on static builds",
+    )
+    def test_nx_thread_creation(self):
+        "Test that thread creation works under e.g. systemd's MemoryDenyWriteExecute."
+        # Note that NX cannot be unset so this pollutes the current process,
+        # but if something else breaks under NX we probably want to know!
+        import ctypes
+        import threading
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        # <linux/prctl.h>
+        PR_SET_MDWE = 65
+        PR_GET_MDWE = 66
+        PR_MDWE_REFUSE_EXEC_GAIN = 1 << 0
+        PR_MDWE_NO_INHERIT = 1 << 1
+        mdwe = libc.prctl(PR_GET_MDWE, 0, 0, 0, 0)
+        if mdwe < 0:
+            self.skipTest("prctl(PR_SET_MDWE) unsupported")
+        elif not (mdwe & PR_MDWE_REFUSE_EXEC_GAIN):
+            if (
+                libc.prctl(
+                    PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN | PR_MDWE_NO_INHERIT, 0, 0, 0
+                )
+                != 0
+            ):
+                self.fail("prctl(PR_SET_MDWE): " + os.strerror(ctypes.get_errno()))
+
+        a = []
+        t = threading.Thread(target=a.append, args=("Thread was here",))
+        t.start()
+        t.join()
+        self.assertEqual(a, ["Thread was here"])
 
 
 if __name__ == "__main__":
