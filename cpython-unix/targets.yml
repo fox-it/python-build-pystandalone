@@ -14,6 +14,11 @@
 # needs
 #    Packages required to build Python.
 #
+# linux_uapi_include_arch
+#    Architecture-specific include directory in the linux-uapi package. When
+#    defined, the package's modern Linux UAPI headers are used to build Python.
+#    The linux-uapi package must also be listed in the target's needs.
+#
 # host_cc
 #    Path to C compiler to use when producing binaries targeting the
 #    current build environment.
@@ -112,6 +117,7 @@ aarch64-apple-darwin:
   openssl_target: darwin64-arm64-cc
 
 aarch64-unknown-linux-gnu:
+  linux_uapi_include_arch: aarch64-linux-gnu
   host_platforms:
     - linux_x86_64
     - linux_aarch64
@@ -130,6 +136,11 @@ aarch64-unknown-linux-gnu:
   target_cc: clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     - '-fvisibility=hidden'
     # Enable frame pointers
     - '-fno-omit-frame-pointer'
@@ -139,6 +150,8 @@ aarch64-unknown-linux-gnu:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -150,6 +163,7 @@ aarch64-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -171,6 +185,7 @@ aarch64-unknown-linux-gnu:
   # bolt_capable: true
 
 armv7-unknown-linux-gnueabi:
+  linux_uapi_include_arch: arm-linux-gnueabi
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -185,9 +200,16 @@ armv7-unknown-linux-gnueabi:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/arm-linux-gnueabi-gcc
   target_cxx: /usr/bin/arm-linux-gnueabi-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -199,6 +221,7 @@ armv7-unknown-linux-gnueabi:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -215,6 +238,7 @@ armv7-unknown-linux-gnueabi:
   openssl_target: linux-armv4
 
 armv7-unknown-linux-gnueabihf:
+  linux_uapi_include_arch: arm-linux-gnueabihf
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -229,9 +253,16 @@ armv7-unknown-linux-gnueabihf:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/arm-linux-gnueabihf-gcc
   target_cxx: /usr/bin/arm-linux-gnueabihf-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -243,6 +274,7 @@ armv7-unknown-linux-gnueabihf:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -259,6 +291,7 @@ armv7-unknown-linux-gnueabihf:
   openssl_target: linux-armv4
 
 loongarch64-unknown-linux-gnu:
+  linux_uapi_include_arch: loongarch64-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -267,14 +300,23 @@ loongarch64-unknown-linux-gnu:
     - '3.12'
     - '3.13'
     - '3.14'
+    - '3.15'
   docker_image_suffix: .cross-loongarch64
   host_cc: /usr/bin/x86_64-linux-gnu-gcc
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/loongarch64-linux-gnu-gcc
   target_cxx: /usr/bin/loongarch64-linux-gnu-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
+    - '-Wl,-z,max-page-size=0x10000'
   needs:
     - autoconf
     - bdb
@@ -286,6 +328,7 @@ loongarch64-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -302,6 +345,7 @@ loongarch64-unknown-linux-gnu:
   openssl_target: linux64-loongarch64
 
 mips-unknown-linux-gnu:
+  linux_uapi_include_arch: mips-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -316,9 +360,16 @@ mips-unknown-linux-gnu:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/mips-linux-gnu-gcc
   target_cxx: /usr/bin/mips-linux-gnu-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -330,6 +381,7 @@ mips-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -346,6 +398,7 @@ mips-unknown-linux-gnu:
   openssl_target: linux-mips32
 
 mipsel-unknown-linux-gnu:
+  linux_uapi_include_arch: mipsel-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -360,9 +413,16 @@ mipsel-unknown-linux-gnu:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/mipsel-linux-gnu-gcc
   target_cxx: /usr/bin/mipsel-linux-gnu-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -374,6 +434,7 @@ mipsel-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -390,6 +451,7 @@ mipsel-unknown-linux-gnu:
   openssl_target: linux-mips32
 
 ppc64le-unknown-linux-gnu:
+  linux_uapi_include_arch: powerpc64le-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -404,9 +466,16 @@ ppc64le-unknown-linux-gnu:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/powerpc64le-linux-gnu-gcc
   target_cxx: /usr/bin/powerpc64le-linux-gnu-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -418,6 +487,7 @@ ppc64le-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -434,6 +504,7 @@ ppc64le-unknown-linux-gnu:
   openssl_target: linux-ppc64le
 
 riscv64-unknown-linux-gnu:
+  linux_uapi_include_arch: riscv64-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -448,9 +519,16 @@ riscv64-unknown-linux-gnu:
   host_cxx: /usr/bin/x86_64-linux-gnu-g++
   target_cc: /usr/bin/riscv64-linux-gnu-gcc
   target_cxx: /usr/bin/riscv64-linux-gnu-g++
+  target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -462,6 +540,7 @@ riscv64-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -478,6 +557,7 @@ riscv64-unknown-linux-gnu:
   openssl_target: linux64-riscv64
 
 s390x-unknown-linux-gnu:
+  linux_uapi_include_arch: s390x-linux-gnu
   host_platforms:
     - linux_x86_64
   pythons_supported:
@@ -493,11 +573,17 @@ s390x-unknown-linux-gnu:
   target_cc: /usr/bin/s390x-linux-gnu-gcc
   target_cxx: /usr/bin/s390x-linux-gnu-g++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     # set the minimum compatibility level to z10 (released 2008)
     - '-march=z10'
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -509,6 +595,7 @@ s390x-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -581,8 +668,10 @@ x86_64-apple-darwin:
   openssl_target: darwin64-x86_64-cc
 
 x86_64-unknown-linux-gnu:
+  linux_uapi_include_arch: x86_64-linux-gnu
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -596,6 +685,11 @@ x86_64-unknown-linux-gnu:
   target_cc: clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     - '-fvisibility=hidden'
     # Enable frame pointers
     - '-fno-omit-frame-pointer'
@@ -605,6 +699,8 @@ x86_64-unknown-linux-gnu:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -616,6 +712,7 @@ x86_64-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -633,8 +730,10 @@ x86_64-unknown-linux-gnu:
   bolt_capable: true
 
 x86_64_v2-unknown-linux-gnu:
+  linux_uapi_include_arch: x86_64-linux-gnu
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -648,6 +747,11 @@ x86_64_v2-unknown-linux-gnu:
   target_cc: clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     - '-march=x86-64-v2'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -658,6 +762,8 @@ x86_64_v2-unknown-linux-gnu:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -669,6 +775,7 @@ x86_64_v2-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -686,8 +793,10 @@ x86_64_v2-unknown-linux-gnu:
   bolt_capable: true
 
 x86_64_v3-unknown-linux-gnu:
+  linux_uapi_include_arch: x86_64-linux-gnu
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -701,6 +810,11 @@ x86_64_v3-unknown-linux-gnu:
   target_cc: clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     - '-march=x86-64-v3'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -711,6 +825,8 @@ x86_64_v3-unknown-linux-gnu:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -722,6 +838,7 @@ x86_64_v3-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -739,8 +856,12 @@ x86_64_v3-unknown-linux-gnu:
   bolt_capable: true
 
 x86_64_v4-unknown-linux-gnu:
+  linux_uapi_include_arch: x86_64-linux-gnu
   host_platforms:
     - linux_x86_64
+    # Rosetta doesn't support AVX-512. So we cannot run x86-64-v4 binaries
+    # under Rosetta. But they can build correctly.
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -754,6 +875,11 @@ x86_64_v4-unknown-linux-gnu:
   target_cc: clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
+    - '-U_FORTIFY_SOURCE'
+    - '-D_FORTIFY_SOURCE=2'
     - '-march=x86-64-v4'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -764,6 +890,8 @@ x86_64_v4-unknown-linux-gnu:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -775,6 +903,7 @@ x86_64_v4-unknown-linux-gnu:
     - libX11
     - libXau
     - libxcb
+    - linux-uapi
     - m4
     - mpdecimal
     - ncurses
@@ -794,6 +923,7 @@ x86_64_v4-unknown-linux-gnu:
 x86_64-unknown-linux-musl:
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -807,6 +937,9 @@ x86_64-unknown-linux-musl:
   target_cc: musl-clang
   target_cxx: clang++  # TODO: Explore a musl-clang++ shim?
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
     - '-fvisibility=hidden'
     # Enable frame pointers
     - '-fno-omit-frame-pointer'
@@ -814,6 +947,8 @@ x86_64-unknown-linux-musl:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -844,6 +979,7 @@ x86_64-unknown-linux-musl:
 x86_64_v2-unknown-linux-musl:
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -857,6 +993,9 @@ x86_64_v2-unknown-linux-musl:
   target_cc: musl-clang
   target_cxx: clang++  # TODO: Explore a musl-clang++ shim?
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
     - '-march=x86-64-v2'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -865,6 +1004,8 @@ x86_64_v2-unknown-linux-musl:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -895,6 +1036,7 @@ x86_64_v2-unknown-linux-musl:
 x86_64_v3-unknown-linux-musl:
   host_platforms:
     - linux_x86_64
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -908,6 +1050,9 @@ x86_64_v3-unknown-linux-musl:
   target_cc: musl-clang
   target_cxx: clang++  # TODO: Explore a musl-clang++ shim?
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
     - '-march=x86-64-v3'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -916,6 +1061,8 @@ x86_64_v3-unknown-linux-musl:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -946,6 +1093,9 @@ x86_64_v3-unknown-linux-musl:
 x86_64_v4-unknown-linux-musl:
   host_platforms:
     - linux_x86_64
+    # Rosetta doesn't support AVX-512. So we cannot run x86-64-v4 binaries
+    # under Rosetta. But they can build correctly.
+    - macos_arm64
   pythons_supported:
     - '3.10'
     - '3.11'
@@ -959,6 +1109,9 @@ x86_64_v4-unknown-linux-musl:
   target_cc: musl-clang
   target_cxx: clang++  # TODO: Explore a musl-clang++ shim?
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
     - '-march=x86-64-v4'
     - '-fvisibility=hidden'
     # Enable frame pointers
@@ -967,6 +1120,8 @@ x86_64_v4-unknown-linux-musl:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
@@ -1014,6 +1169,9 @@ aarch64-unknown-linux-musl:
   target_cc: musl-clang
   target_cxx: clang++
   target_cflags:
+    # Hardening
+    - '-fstack-protector'
+    - '-fstack-clash-protection'
     - '-fvisibility=hidden'
     # Enable frame pointers
     - '-fno-omit-frame-pointer'
@@ -1021,6 +1179,8 @@ aarch64-unknown-linux-musl:
   target_ldflags:
     # Hardening
     - '-Wl,-z,noexecstack'
+    - '-Wl,-z,relro'
+    - '-Wl,-z,now'
   needs:
     - autoconf
     - bdb
