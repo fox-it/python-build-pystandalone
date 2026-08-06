@@ -10,8 +10,9 @@ use {
     object::{
         Architecture, Endianness, FileKind, Object, ObjectSection, SectionIndex, SymbolScope,
         elf::{
-            ET_DYN, ET_EXEC, FileHeader32, FileHeader64, PF_X, PT_GNU_STACK, SHN_UNDEF, STB_GLOBAL,
-            STB_WEAK, STV_DEFAULT, STV_HIDDEN,
+            DF_1_NOW, DF_BIND_NOW, DF_TEXTREL, DT_BIND_NOW, DT_FLAGS, DT_FLAGS_1, DT_TEXTREL,
+            ET_DYN, ET_EXEC, FileHeader32, FileHeader64, PF_W, PF_X, PT_GNU_RELRO, PT_GNU_STACK,
+            PT_LOAD, SHN_UNDEF, STB_GLOBAL, STB_WEAK, STV_DEFAULT, STV_HIDDEN,
         },
         macho::{LC_CODE_SIGNATURE, MH_OBJECT, MH_TWOLEVEL, MachHeader32, MachHeader64},
         read::{
@@ -110,6 +111,7 @@ const PE_ALLOWED_LIBRARIES: &[&str] = &[
     "WINMM.dll",
     "WS2_32.dll",
     // Our libraries.
+<<<<<<< HEAD
     // "libcrypto-1_1.dll",
     // "libcrypto-1_1-x64.dll",
     // "libcrypto-3.dll",
@@ -135,14 +137,45 @@ const PE_ALLOWED_LIBRARIES: &[&str] = &[
     // "sqlite3.dll",
     // "tcl86t.dll",
     // "tk86t.dll",
+=======
+    "libcrypto-1_1.dll",
+    "libcrypto-1_1-x64.dll",
+    "libcrypto-3.dll",
+    "libcrypto-3-arm64.dll",
+    "libcrypto-3-x64.dll",
+    "libffi-8.dll",
+    "libssl-1_1.dll",
+    "libssl-1_1-x64.dll",
+    "libssl-3.dll",
+    "libssl-3-arm64.dll",
+    "libssl-3-x64.dll",
+    "python3.dll",
+    "python3t.dll",
+    "python39.dll",
+    "python310.dll",
+    "python311.dll",
+    "python312.dll",
+    "python313.dll",
+    "python313t.dll",
+    "python314.dll",
+    "python314t.dll",
+    "python315.dll",
+    "python315t.dll",
+    "sqlite3.dll",
+    "tcl86t.dll",
+    "tk86t.dll",
+>>>>>>> refs/tags/20260805
 ];
 
-// CPython 3.14 and ARM64 use a newer version of tcl/tk (8.6.14+) which includes a bundled zlib that
-// dynamically links some system libraries
+// CPython 3.14 uses Tcl/Tk 9, which includes a bundled zlib and additional DLLs.
 const PE_ALLOWED_LIBRARIES_314: &[&str] = &[
     // "zlib1.dll",
     "api-ms-win-crt-private-l1-1-0.dll", // zlib loads this library on arm64, 3.14+
     "msvcrt.dll",                        // zlib loads this library
+    "libtommath.dll",
+    "tcl90.dll",
+    "tcl9tk90.dll",
+    "WINSPOOL.DRV",
 ];
 const PE_ALLOWED_LIBRARIES_ARM64: &[&str] = &[
     "msvcrt.dll",
@@ -153,6 +186,11 @@ const PE_ALLOWED_LIBRARIES_315: &[&str] = &[
     // "zlib1.dll",
     "api-ms-win-crt-private-l1-1-0.dll",
     "msvcrt.dll",
+    // Tcl/Tk 9 is used in CPython 3.14+
+    "libtommath.dll",
+    "tcl90.dll",
+    "tcl9tk90.dll",
+    "WINSPOOL.DRV",
     // `_remote_debugging` loads `ntdll`
     // See https://github.com/python/cpython/pull/138710
     "ntdll.dll",
@@ -255,6 +293,10 @@ static ELF_ALLOWED_LIBRARIES_BY_TRIPLE: Lazy<HashMap<&'static str, Vec<&'static 
                 "armv7-unknown-linux-gnueabihf",
                 vec!["ld-linux-armhf.so.3", "libgcc_s.so.1"],
             ),
+            (
+                "aarch64-unknown-linux-gnu",
+                vec!["ld-linux-aarch64.so.1", "libgcc_s.so.1"],
+            ),
             ("i686-unknown-linux-gnu", vec!["ld-linux-x86-64.so.2"]),
             ("mips-unknown-linux-gnu", vec!["ld.so.1", "libatomic.so.1"]),
             (
@@ -268,10 +310,22 @@ static ELF_ALLOWED_LIBRARIES_BY_TRIPLE: Lazy<HashMap<&'static str, Vec<&'static 
                 vec!["ld-linux-riscv64-lp64d.so.1", "libatomic.so.1"],
             ),
             ("s390x-unknown-linux-gnu", vec!["ld64.so.1"]),
-            ("x86_64-unknown-linux-gnu", vec!["ld-linux-x86-64.so.2"]),
-            ("x86_64_v2-unknown-linux-gnu", vec!["ld-linux-x86-64.so.2"]),
-            ("x86_64_v3-unknown-linux-gnu", vec!["ld-linux-x86-64.so.2"]),
-            ("x86_64_v4-unknown-linux-gnu", vec!["ld-linux-x86-64.so.2"]),
+            (
+                "x86_64-unknown-linux-gnu",
+                vec!["ld-linux-x86-64.so.2", "libgcc_s.so.1"],
+            ),
+            (
+                "x86_64_v2-unknown-linux-gnu",
+                vec!["ld-linux-x86-64.so.2", "libgcc_s.so.1"],
+            ),
+            (
+                "x86_64_v3-unknown-linux-gnu",
+                vec!["ld-linux-x86-64.so.2", "libgcc_s.so.1"],
+            ),
+            (
+                "x86_64_v4-unknown-linux-gnu",
+                vec!["ld-linux-x86-64.so.2", "libgcc_s.so.1"],
+            ),
         ]
         .iter()
         .cloned()
@@ -960,6 +1014,18 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
     elf: &Elf,
     data: &[u8],
 ) -> Result<()> {
+    // The target hardening flags are intended to protect the interpreter
+    // itself. Restrict these symbol heuristics to that binary: extension
+    // modules and bundled libraries may not contain functions eligible for
+    // stack protection or fortification.
+    let validate_python_hardening = path.parent() == Some(Path::new("python/install/bin"))
+        && path
+            .file_name()
+            .map(|name| name.to_string_lossy().starts_with("python"))
+            .unwrap_or(false);
+    let mut has_stack_protector_symbol = false;
+    let mut has_fortify_symbol = false;
+
     let mut system_links = BTreeSet::new();
     for link in &json.build_info.core.links {
         if link.system.unwrap_or_default() {
@@ -1065,9 +1131,14 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
 
     let versions = sections.versions(endian, data)?;
 
+    let mut has_dynamic_section = false;
+    let mut has_bind_now = false;
+    let mut has_text_relocations = false;
+
     for (section_index, section) in sections.iter().enumerate() {
         // Dynamic sections defined needed libraries, which we validate.
         if let Some((entries, index)) = section.dynamic(endian, data)? {
+            has_dynamic_section = true;
             let strings = sections.strings(endian, data, index).unwrap_or_default();
 
             for entry in entries {
@@ -1125,6 +1196,20 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
                         }
                     }
                 }
+
+                match entry.tag32(endian) {
+                    Some(DT_BIND_NOW) => has_bind_now = true,
+                    Some(DT_FLAGS) => {
+                        let flags = entry.val32(endian).unwrap_or_default();
+                        has_bind_now |= flags & DF_BIND_NOW != 0;
+                        has_text_relocations |= flags & DF_TEXTREL != 0;
+                    }
+                    Some(DT_FLAGS_1) => {
+                        has_bind_now |= entry.val32(endian).unwrap_or_default() & DF_1_NOW != 0;
+                    }
+                    Some(DT_TEXTREL) => has_text_relocations = true,
+                    _ => {}
+                }
             }
         }
 
@@ -1135,6 +1220,17 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
 
             for (symbol_index, symbol) in symbols.enumerate() {
                 let name = String::from_utf8_lossy(symbol.name(endian, strings)?);
+                let is_undefined_symbol = symbol.is_undefined(endian);
+
+                // Stack protector and fortify are compiler features rather than
+                // ELF properties. Their symbols provide a useful heuristic that
+                // at least one protected function made it into the interpreter.
+                if matches!(name.as_ref(), "__stack_chk_fail" | "__stack_chk_fail_local") {
+                    has_stack_protector_symbol = true;
+                }
+                if is_undefined_symbol && name.starts_with("__") && name.ends_with("_chk") {
+                    has_fortify_symbol = true;
+                }
 
                 // If symbol versions are defined and we're in the .dynsym section, there should
                 // be version info for every symbol.
@@ -1156,7 +1252,7 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
                     None
                 };
 
-                if symbol.is_undefined(endian) {
+                if is_undefined_symbol {
                     if ELF_BANNED_SYMBOLS.contains(&name.as_ref()) {
                         context.errors.push(format!(
                             "{} defines banned ELF symbol {}",
@@ -1218,6 +1314,7 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
         }
     }
 
+<<<<<<< HEAD
     if let Some(filename) = path.file_name() {
         let filename = filename.to_string_lossy();
 
@@ -1233,6 +1330,11 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
 
     // Verify that objects are not requesting an executable stack. For backwards compatibility,
     // Linux (the kernel when loading an executable, and glibc when loading a shared library)
+=======
+    // Verify that objects are not requesting an executable stack and that other hardening
+    // properties exist in the linked outputs. For backwards compatibility, Linux (the kernel
+    // when loading an executable, and glibc when loading a shared library)
+>>>>>>> refs/tags/20260805
     // assumes you need an executable stack unless you request otherwise. In linked outputs
     // (executables and shared libraries) this is in the program header: the flags of a
     // PT_GNU_STACK entry specify stack permissions, and the default if unspecified is RWX. In
@@ -1245,15 +1347,27 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
 
     if matches!(elf.e_type(endian), ET_EXEC | ET_DYN) {
         let mut found_pt_gnu_stack = false;
+        let mut found_pt_gnu_relro = false;
         for phdr in elf.program_headers(endian, data)? {
-            if phdr.p_type(endian) != PT_GNU_STACK {
-                continue;
-            }
-            found_pt_gnu_stack = true;
-            if (phdr.p_flags(endian) & PF_X) != 0 {
-                context
-                    .errors
-                    .push(format!("{} requests executable stack", path.display()));
+            let flags = phdr.p_flags(endian);
+
+            match phdr.p_type(endian) {
+                PT_GNU_STACK => {
+                    found_pt_gnu_stack = true;
+                    if flags & PF_X != 0 {
+                        context
+                            .errors
+                            .push(format!("{} requests executable stack", path.display()));
+                    }
+                }
+                PT_GNU_RELRO => found_pt_gnu_relro = true,
+                PT_LOAD if flags & (PF_W | PF_X) == (PF_W | PF_X) => {
+                    context.errors.push(format!(
+                        "{} has a writable and executable PT_LOAD segment",
+                        path.display(),
+                    ));
+                }
+                _ => {}
             }
         }
         if !found_pt_gnu_stack {
@@ -1261,6 +1375,45 @@ fn validate_elf<Elf: FileHeader<Endian = Endianness>>(
                 "{} missing PT_GNU_STACK header (defaults to executable stack)",
                 path.display(),
             ));
+        }
+        if !found_pt_gnu_relro {
+            context.errors.push(format!(
+                "{} is missing a PT_GNU_RELRO segment",
+                path.display(),
+            ));
+        }
+        if has_dynamic_section && !has_bind_now {
+            context.errors.push(format!(
+                "{} does not request immediate symbol binding",
+                path.display(),
+            ));
+        }
+        if has_text_relocations {
+            context
+                .errors
+                .push(format!("{} contains text relocations", path.display()));
+        }
+
+        if validate_python_hardening {
+            if !has_stack_protector_symbol {
+                context.errors.push(format!(
+                    "{} does not reference __stack_chk_fail",
+                    path.display(),
+                ));
+            }
+
+            // Debug builds deliberately undefine _FORTIFY_SOURCE because
+            // fortification is ineffective at -O0. musl targets do not enable
+            // _FORTIFY_SOURCE.
+            if !json.build_options.contains("debug")
+                && !target_triple.contains("-musl")
+                && !has_fortify_symbol
+            {
+                context.errors.push(format!(
+                    "{} does not reference any __*_chk fortify symbol",
+                    path.display(),
+                ));
+            }
         }
     }
 
