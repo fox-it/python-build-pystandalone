@@ -296,6 +296,58 @@ def find_vcvarsall_path(msvc_version):
     )
 
 
+<<<<<<< HEAD
+=======
+class NoSearchStringError(Exception):
+    """Represents a missing search string when replacing content in a file."""
+
+
+def static_replace_in_file(p: pathlib.Path, search, replace):
+    """Replace occurrences of a string in a file.
+
+    The updated file contents are written out in place.
+    """
+
+    with p.open("rb") as fh:
+        data = fh.read()
+
+    # Build should be as deterministic as possible. Assert that wanted changes
+    # actually occur.
+    if search not in data:
+        raise NoSearchStringError("search string (%s) not in %s" % (search, p))
+
+    log("replacing `%s` with `%s` in %s" % (search, replace, p))
+    data = data.replace(search, replace)
+
+    with p.open("wb") as fh:
+        fh.write(data)
+
+
+def apply_source_patch(cpython_source_path: pathlib.Path, patch_path: pathlib.Path):
+    with patch_path.open("rb") as fh:
+        patch = fh.read().replace(b"\r\n", b"\n")
+
+    with tempfile.NamedTemporaryFile("wb", delete=False) as fh:
+        fh.write(patch)
+        normalized_patch = pathlib.Path(fh.name)
+
+    try:
+        subprocess.run(
+            [
+                "git.exe",
+                "-C",
+                str(cpython_source_path),
+                "apply",
+                "--whitespace=nowarn",
+                str(normalized_patch),
+            ],
+            check=True,
+        )
+    finally:
+        normalized_patch.unlink()
+
+
+>>>>>>> refs/tags/20260814
 OPENSSL_PROPS_REMOVE_RULES_LEGACY = b"""
   <ItemGroup>
     <_SSLDLL Include="$(opensslOutDir)\libcrypto$(_DLLSuffix).dll" />
@@ -357,8 +409,10 @@ def hack_props(
 
     mpdecimal_version = DOWNLOADS["mpdecimal"]["version"]
 
-    if meets_python_minimum_version(python_version, "3.14") or arch == "arm64":
-        tcltk_commit = DOWNLOADS["tk-windows-bin"]["git_commit"]
+    if meets_python_minimum_version(python_version, "3.14"):
+        tcltk_commit = DOWNLOADS["tk-windows-bin-904"]["git_commit"]
+    elif arch == "arm64":
+        tcltk_commit = DOWNLOADS["tk-windows-bin-8614"]["git_commit"]
     else:
         tcltk_commit = DOWNLOADS["tk-windows-bin-8612"]["git_commit"]
 
@@ -660,21 +714,21 @@ def hack_project_files(
         pass
 
     # Our custom OpenSSL build has applink.c in a different location from the
-    # binary OpenSSL distribution. This is no longer relevant for 3.12+ per
-    # https://github.com/python/cpython/pull/131839, so we allow it to fail.swe
-    try:
+    # binary OpenSSL distribution.
+    # Starting with 3.12 CPython on Windows is built without uplink support
+    # so this modification is not needed.
+    # https://github.com/python/cpython/pull/131839
+    if meets_python_maximum_version(python_version, "3.11"):
         ssl_proj = pcbuild_path / "_ssl.vcxproj"
         static_replace_in_file(
             ssl_proj,
             rb'<ClCompile Include="$(opensslIncludeDir)\applink.c">',
             rb'<ClCompile Include="$(opensslIncludeDir)\openssl\applink.c">',
         )
-    except NoSearchStringError:
-        pass
 
     # Python 3.12+ uses the the pre-built tk-windows-bin 8.6.12 which doesn't
     # have a standalone zlib DLL, so we remove references to it. For Python
-    # 3.14+, we're using tk-windows-bin 8.6.14 which includes a prebuilt zlib
+    # 3.14+, we're using tk-windows-bin 9.0.4 which includes a prebuilt zlib
     # DLL, so we skip this patch there.
     # On arm64, we use the new version of tk-windows-bin for all versions.
     if meets_python_minimum_version(python_version, "3.12") and (
@@ -975,6 +1029,7 @@ def build_openssl_for_arch(
     build_root: pathlib.Path,
     *,
     jom_archive,
+    with_uplink: bool = False,
 ):
     nasm_version = DOWNLOADS["nasm-windows-bin"]["version"]
 
@@ -994,14 +1049,15 @@ def build_openssl_for_arch(
 
     source_root = build_root / ("openssl-%s" % openssl_version)
 
-    # uplink.c tries to find the OPENSSL_Applink function exported from the current
-    # executable. However, it is exported from _ssl[_d].pyd in shared builds. So
-    # update its sounce to look for it from there.
-    static_replace_in_file(
-        source_root / "ms" / "uplink.c",
-        b"((h = GetModuleHandle(NULL)) == NULL)",
-        b'((h = GetModuleHandleA("_ssl.pyd")) == NULL) if ((h = GetModuleHandleA("_ssl_d.pyd")) == NULL) if ((h = GetModuleHandle(NULL)) == NULL)',
-    )
+    if with_uplink:
+        # uplink.c tries to find the OPENSSL_Applink function exported from the
+        # current executable. However, it is exported from _ssl[_d].pyd in shared
+        # builds. So update its source to look for it from there.
+        static_replace_in_file(
+            source_root / "ms" / "uplink.c",
+            b"((h = GetModuleHandle(NULL)) == NULL)",
+            b'((h = GetModuleHandleA("_ssl.pyd")) == NULL) if ((h = GetModuleHandleA("_ssl_d.pyd")) == NULL) if ((h = GetModuleHandle(NULL)) == NULL)',
+        )
 
     if arch == "x86":
         configure = "VC-WIN32"
@@ -1015,26 +1071,27 @@ def build_openssl_for_arch(
     else:
         raise Exception("unhandled architecture: %s" % arch)
 
-    # The official CPython OpenSSL builds hack ms/uplink.c to change the
-    # ``GetModuleHandle(NULL)`` invocation to load things from _ssl.pyd
-    # instead. But since we statically link the _ssl extension, this hackery
-    # is not required.
-
     # Set DESTDIR to affect install location.
     dest_dir = build_root / "install"
     env["DESTDIR"] = str(dest_dir)
     install_root = dest_dir / prefix
 
+    configure_args = [
+        str(perl_path),
+        "Configure",
+        configure,
+        "no-idea",
+        "no-mdc2",
+        "no-tests",
+        "--prefix=/%s" % prefix,
+    ]
+    if with_uplink:
+        log("building OpenSSL with uplink support for Python <3.12")
+    else:
+        configure_args.append("no-uplink")
+
     exec_and_log(
-        [
-            str(perl_path),
-            "Configure",
-            configure,
-            "no-idea",
-            "no-mdc2",
-            "no-tests",
-            "--prefix=/%s" % prefix,
-        ],
+        configure_args,
         source_root,
         {
             **env,
@@ -1076,6 +1133,7 @@ def build_openssl(
     perl_path: pathlib.Path,
     arch: str,
     dest_archive: pathlib.Path,
+    with_uplink: bool = False,
 ):
     """Build OpenSSL from sources using the Perl executable specified."""
 
@@ -1103,6 +1161,7 @@ def build_openssl(
                 nasm_archive,
                 root_32,
                 jom_archive=jom_archive,
+                with_uplink=with_uplink,
             )
         elif arch == "amd64":
             root_64.mkdir()
@@ -1114,6 +1173,7 @@ def build_openssl(
                 nasm_archive,
                 root_64,
                 jom_archive=jom_archive,
+                with_uplink=with_uplink,
             )
         elif arch == "arm64":
             root_arm64.mkdir()
@@ -1125,6 +1185,7 @@ def build_openssl(
                 nasm_archive,
                 root_arm64,
                 jom_archive=jom_archive,
+                with_uplink=with_uplink,
             )
         else:
             raise Exception("unhandled architecture: %s" % arch)
@@ -1274,20 +1335,23 @@ def collect_python_build_artifacts(
     pcbuild_path: pathlib.Path,
     out_dir: pathlib.Path,
     python_majmin: str,
-    arch: str,
+    pcbuild_directory: str,
     config: str,
     openssl_entry: str,
     zlib_entry: str,
     freethreaded: bool,
 ):
     """Collect build artifacts from Python.
-
     Copies them into an output directory and returns a data structure describing
     the files.
     """
-    outputs_path = pcbuild_path / arch
+    arch = pcbuild_directory
+    # Python 3.15 suffixes the directory with 't' for free-threading
+    if arch.endswith("t"):
+        arch = arch.removesuffix("t")
+    outputs_path = pcbuild_path / pcbuild_directory
     intermediates_path = (
-        pcbuild_path / "obj" / ("%s%s_%s" % (python_majmin, arch, config))
+        pcbuild_path / "obj" / ("%s%s_%s" % (python_majmin, pcbuild_directory, config))
     )
 
     if not outputs_path.exists():
@@ -1339,6 +1403,11 @@ def collect_python_build_artifacts(
     }
 
     other_projects = {"pythoncore"}
+<<<<<<< HEAD
+=======
+    other_projects.add("python3dll")
+    other_projects.add("python3tdll")
+>>>>>>> refs/tags/20260814
 
     # Projects providing dependencies.
     depends_projects = set()
@@ -1590,6 +1659,7 @@ def build_cpython(
     xz_archive = download_entry("xz", BUILD)
     zlib_archive = download_entry(zlib_entry, BUILD)
 
+<<<<<<< HEAD
     # On CPython 3.14+, we use the latest tcl/tk version which has additional
     # runtime dependencies, so we are conservative and use the old version
     # elsewhere. The old version isn't built for arm64, so we use the new
@@ -1599,6 +1669,22 @@ def build_cpython(
         if meets_python_minimum_version(python_version, "3.14") or arch == "arm64"
         else "tk-windows-bin-8612"
     )
+=======
+    setuptools_wheel = download_entry("setuptools", BUILD)
+    pip_wheel = download_entry("pip", BUILD)
+
+    # We use a prebuild tcl/tk from the upstream CPython project.
+    # Tcl/tk 8.6.14+ has an additional runtime dependency. We are conservative and
+    # use an old version prior to CPython 3.14. The older tck/tk release
+    # is not available for arm64 so we use a newer release there as well.
+    # On CPython 3.14+ we match the version included in the Python.org release.
+    if meets_python_minimum_version(python_version, "3.14"):
+        tk_bin_entry = "tk-windows-bin-904"
+    elif arch == "arm64":
+        tk_bin_entry = "tk-windows-bin-8614"
+    else:
+        tk_bin_entry = "tk-windows-bin-8612"
+>>>>>>> refs/tags/20260814
     tk_bin_archive = download_entry(
         tk_bin_entry, BUILD, local_name="tk-windows-bin.tar.gz"
     )
@@ -1625,6 +1711,11 @@ def build_cpython(
         python_exe = "python.exe"
         pythonw_exe = "pythonw.exe"
 
+    # Python 3.15 uses the default name for the executable in a suffixed directory
+    instrumented_python_exe = python_exe
+    if meets_python_minimum_version(python_version, "3.15") and freethreaded:
+        instrumented_python_exe = "python.exe"
+
     if arch == "amd64":
         build_platform = "x64"
         build_directory = "amd64"
@@ -1636,6 +1727,12 @@ def build_cpython(
         build_directory = "arm64"
     else:
         raise Exception("unhandled architecture: %s" % arch)
+
+    pcbuild_directory = build_directory
+    # Starting with 3.15, free-threaded CPython outputs use a `t` suffix.
+    # The third-party dependency archives still use the base architecture name.
+    if freethreaded and meets_python_minimum_version(python_version, "3.15"):
+        pcbuild_directory = f"{build_directory}t"
 
     tempdir_opts = (
         {"ignore_cleanup_errors": True} if sys.version_info >= (3, 12) else {}
@@ -1677,7 +1774,7 @@ def build_cpython(
         extract_tar_to_directory(libffi_archive, td)
 
         # Delete the tk nmake helper, it's not needed and links msvc
-        if tk_bin_entry == "tk-windows-bin":
+        if tk_bin_entry in ("tk-windows-bin-8614", "tk-windows-bin-904"):
             tcltk_commit: str = DOWNLOADS[tk_bin_entry]["git_commit"]
             tcltk_path = td / ("cpython-bin-deps-%s" % tcltk_commit)
             (
@@ -1761,7 +1858,10 @@ def build_cpython(
             # test execution. We work around this by invoking the test harness
             # separately for each test.
             instrumented_python = (
-                pcbuild_path / build_directory / "instrumented" / python_exe
+                pcbuild_path
+                / pcbuild_directory
+                / "instrumented"
+                / instrumented_python_exe
             )
 
             tests = subprocess.run(
@@ -1870,7 +1970,7 @@ def build_cpython(
             "--source",
             str(cpython_source_path),
             "--build",
-            str(pcbuild_path / build_directory),
+            str(pcbuild_path / pcbuild_directory),
             "--copy",
             str(install_dir),
             "--temp",
@@ -1914,7 +2014,7 @@ def build_cpython(
             pcbuild_path,
             out_dir / "python",
             "".join(entry["version"].split(".")[0:2]),
-            build_directory,
+            pcbuild_directory,
             artifact_config,
             openssl_entry=openssl_entry,
             zlib_entry=zlib_entry,
@@ -2160,8 +2260,14 @@ def main() -> None:
         else:
             openssl_entry = "openssl-3.5"
 
+        openssl_with_uplink = args.python in ["cpython-3.10", "cpython-3.11"]
+        if openssl_with_uplink:
+            openssl_build_options = f"{build_options}-uplink"
+        else:
+            openssl_build_options = f"{build_options}-no-uplink"
+
         openssl_archive = BUILD / (
-            "%s-%s-%s.tar" % (openssl_entry, target_triple, build_options)
+            "%s-%s-%s.tar" % (openssl_entry, target_triple, openssl_build_options)
         )
         if not openssl_archive.exists():
             perl_path = fetch_strawberry_perl() / "perl" / "bin" / "perl.exe"
@@ -2171,6 +2277,7 @@ def main() -> None:
                 perl_path,
                 arch,
                 dest_archive=openssl_archive,
+                with_uplink=openssl_with_uplink,
             )
 
         libffi_archive = BUILD / ("libffi-%s-%s.tar" % (target_triple, build_options))
