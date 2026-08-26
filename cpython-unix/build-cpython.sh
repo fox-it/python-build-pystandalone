@@ -15,6 +15,21 @@ export PKG_CONFIG_PATH=${TOOLS_PATH}/deps/share/pkgconfig:${TOOLS_PATH}/deps/lib
 # Ensure that `pkg-config` invocations include the static libraries
 export PKG_CONFIG="pkg-config --static"
 
+# Dependency pkg-config files use /tools/deps as their prefix. macOS builds
+# extract dependencies into a temporary directory, so have pkgconf relocate
+# their prefix based on the location of each .pc file.
+if [[ "${PYBUILD_PLATFORM}" = macos* ]]; then
+    export PKG_CONFIG="${PKG_CONFIG} --define-prefix"
+
+    if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
+        # On macOS, CPython prefers the system libffi and provides no way to
+        # select a non-system version. Disable its system-library probe so
+        # _ctypes uses the bundled libffi instead.
+        # https://github.com/python/cpython/issues/155813
+        export ac_cv_lib_ffi_ffi_call=no
+    fi
+fi
+
 # configure somehow has problems locating llvm-profdata even though it is in
 # PATH. The macro it is using allows us to specify its path via an
 # environment variable.
@@ -154,12 +169,15 @@ else
     patch -p1 -i "${ROOT}/patch-macos-link-extension-modules.patch"
 fi
 
+<<<<<<< HEAD
 # Also on macOS, the `python` executable is linked against libraries defined by statically
 # linked modules. But those libraries should only get linked into libpython, not the
 # executable. This behavior is kinda suspect on all platforms, as it could be adding
 # library dependencies that shouldn't need to be there.
 # PYSTANDALONE: skip this patch.
 
+=======
+>>>>>>> refs/tags/20260825
 # The macOS code for sniffing for _dyld_shared_cache_contains_path falls back on a
 # possibly inappropriate code path if a configure time check fails. This is not
 # appropriate for certain cross-compiling scenarios. See discussion at
@@ -216,52 +234,16 @@ if [[ -n "${PYTHON_MEETS_MAXIMUM_VERSION_3_10}" ]]; then
     patch -p1 -i "${ROOT}/patch-posixmodule-remove-system.patch"
 fi
 
-# Python 3.11 has configure support for configuring extension modules. We really,
-# really, really want to use this feature because it looks promising. But at the
-# time we added this code the functionality didn't support all extension modules
-# nor did it easily support static linking, including static linking of extra
-# libraries (which appears to be a limitation of `makesetup`). So for now we
-# disable the functionality and require our auto-generated Setup.local to provide
-# everything.
-if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_11}" ]; then
-    if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
-        # This sets MODULE_<NAME>_STATE=disabled in the Makefile for all extension
-        # modules that are not unavailable (n/a) based on the platform.
-        # Valid STATE variables are needed to create the _missing_stdlib_info.py
-        # file during the build in Python 3.15+
-        patch -p1 -i "${ROOT}/patch-configure-disable-stdlib-mod-3.12.patch"
-    else
-        patch -p1 -i "${ROOT}/patch-configure-disable-stdlib-mod.patch"
-    fi
+# CPython 3.11 does not configure every standard-library extension, so disable
+# its incomplete generated rules and supply all rules through Setup.local.
+# CPython 3.12+ uses Setup.stdlib with a small Setup.local for per-module
+# link-type overrides.
+if [ "${PYTHON_MAJMIN_VERSION}" = "3.11" ]; then
+    patch -p1 -i "${ROOT}/patch-configure-disable-stdlib-mod.patch"
 
     # This hack also prevents the conditional definition of the pwd module in
     # Setup.bootstrap.in from working. So we remove that conditional.
     patch -p1 -i "${ROOT}/patch-pwd-remove-conditional.patch"
-fi
-
-if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
-    # Additional BOLT optimizations, being upstreamed in
-    # https://github.com/python/cpython/issues/128514
-    patch -p1 -i "${ROOT}/patch-configure-bolt-apply-flags-128514.patch"
-
-    # Disable unsafe identical code folding. Objects/typeobject.c
-    # update_one_slot requires that wrap_binaryfunc != wrap_binaryfunc_l,
-    # despite the functions being identical.
-    # https://github.com/python/cpython/pull/134642
-    patch -p1 -i "${ROOT}/patch-configure-bolt-icf-safe.patch"
-
-    # Tweak --skip-funcs to work with our toolchain.
-    if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_15}" ]; then
-        patch -p1 -i "${ROOT}/patch-configure-bolt-skip-funcs-3.15.patch"
-    else
-        patch -p1 -i "${ROOT}/patch-configure-bolt-skip-funcs.patch"
-    fi
-
-    # Remove -use-gnu-stack from the BOLT optimization flags as it incorrectly
-    # removes the PT_GNU_STACK segment. This patch can be removed when this bug
-    # is fixed in LLVM.
-    # https://github.com/llvm/llvm-project/issues/174191
-    patch -p1 -i "${ROOT}/patch-configure-bolt-remove-use-gnu-stack.patch"
 fi
 
 # The optimization make targets are both phony and non-phony. This leads
@@ -283,17 +265,6 @@ if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
     patch -p1 -i "${ROOT}/patch-pgo-file-pool.patch"
 else
     patch -p1 -i "${ROOT}/patch-pgo-file-pool-3.11.patch"
-fi
-
-# There's a post-build Python script that verifies modules were
-# built correctly. Ideally we'd invoke this. But our nerfing of
-# the configure-based module building and replacing it with our
-# own Setup-derived version completely breaks assumptions in this
-# script. So leave it off for now... at our own peril.
-if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_15}" ]; then
-    patch -p1 -i "${ROOT}/patch-checksharedmods-disable-3.15.patch"
-elif [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
-    patch -p1 -i "${ROOT}/patch-checksharedmods-disable.patch"
 fi
 
 # CPython < 3.11 always linked against libcrypt. We backport part of
@@ -351,10 +322,44 @@ if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_15}" ]; then
     patch -p1 -i "${ROOT}/patch-testinternalcapi-interpreter-extern.patch"
 fi
 
+# CPython uses HAVE_GETRANDOM_SYSCALL to decide whether to include
+# <sys/syscall.h>, but other APIs independently depend on __NR_* definitions
+# from that header. Include it whenever configure finds the header.
+patch -p1 -i "${ROOT}/patch-posixmodule-sys-syscall-header.patch"
+
+# Older glibc headers do not define SYS_getrandom even when the modern UAPI
+# headers provide __NR_getrandom. Use the UAPI syscall number directly so
+# CPython can compile os.getrandom without raising the minimum glibc version.
+if [[ -n "${LINUX_UAPI_INCLUDE_ARCH:-}" ]]; then
+    if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_15}" ]]; then
+        patch -p1 -i "${ROOT}/patch-getrandom-use-nr-3.15.patch"
+    elif [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_13}" ]]; then
+        patch -p1 -i "${ROOT}/patch-getrandom-use-nr-3.14.patch"
+    else
+        patch -p1 -i "${ROOT}/patch-getrandom-use-nr-3.12.patch"
+    fi
+fi
+
+# glibc only grew copy_file_range() and memfd_create() in 2.27 and CPython
+# compiles os.copy_file_range() and os.memfd_create() out when the libc it is
+# built against lacks them, which loses them for good in builds targeting an
+# older glibc. Call the raw syscalls when the wrappers are missing so both
+# functions keep working on any kernel that implements them.
+# Backport of https://github.com/python/cpython/pull/155520.
+patch -p1 -i "${ROOT}/patch-posixmodule-syscall-fallback.patch"
+
 # Most bits look at CFLAGS. But setup.py only looks at CPPFLAGS.
 # So we need to set both.
 CFLAGS="${EXTRA_TARGET_CFLAGS} -fPIC -I${TOOLS_PATH}/deps/include -I${TOOLS_PATH}/deps/include/ncursesw"
 LDFLAGS="${EXTRA_TARGET_LDFLAGS} -L${TOOLS_PATH}/deps/lib"
+
+if [[ -n "${LINUX_UAPI_INCLUDE_ARCH:-}" ]]; then
+    if [[ ! -d "${TOOLS_PATH}/deps/linux-uapi/usr/include/${LINUX_UAPI_INCLUDE_ARCH}" ]]; then
+        echo "missing linux-uapi package for ${LINUX_UAPI_INCLUDE_ARCH}"
+        exit 1
+    fi
+    CFLAGS="-isystem ${TOOLS_PATH}/deps/linux-uapi/usr/include/${LINUX_UAPI_INCLUDE_ARCH} -isystem ${TOOLS_PATH}/deps/linux-uapi/usr/include ${CFLAGS}"
+fi
 
 # Some target configurations use `-fvisibility=hidden`. Python's configure handles
 # symbol visibility properly itself. So let it do its thing.
@@ -388,13 +393,6 @@ fi
 # https://docs.python.org/3.14/using/configure.html#cmdoption-with-tail-call-interp
 if [[ "${CC}" = "clang" && -n "${PYTHON_MEETS_MINIMUM_VERSION_3_14}" ]]; then
     EXTRA_CONFIGURE_FLAGS="${EXTRA_CONFIGURE_FLAGS} --with-tail-call-interp"
-fi
-
-# On Python 3.12+ we need to link the special hacl library provided some SHA-256
-# implementations. Since we hack up the regular extension building mechanism, we
-# need to reinvent this wheel.
-if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
-    LDFLAGS="${LDFLAGS} -LModules/_hacl"
 fi
 
 # On PPC we need to prevent the glibc 2.22 __tls_get_addr_opt symbol
@@ -435,22 +433,35 @@ CONFIGURE_FLAGS="
     --without-ensurepip
     ${EXTRA_CONFIGURE_FLAGS}"
 
+if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
+    # Build standard-library extensions as built-ins by default. Setup.local
+    # overrides only the extensions that must remain shared or disabled.
+    CONFIGURE_FLAGS="${CONFIGURE_FLAGS} MODULE_BUILDTYPE=static --enable-loadable-sqlite-extensions"
+fi
+
+if [[ "${PYTHON_MAJMIN_VERSION}" = "3.12" && "${PYBUILD_PLATFORM}" = macos* ]]; then
+    # CPython 3.12 always uses UNIVERSAL on macOS for libmpdec,
+    # while the bundled dependency requires CONFIG_64.
+    export LIBMPDEC_CFLAGS="-DCONFIG_64=1"
+fi
+
+if [[ "${PYTHON_MAJMIN_VERSION}" = "3.12" && "${TARGET_TRIPLE}" == *-linux-* ]]; then
+    # The panelw archive needs ncursesw during configure's link probe.
+    export PANEL_CFLAGS="-I${TOOLS_PATH}/deps/include/ncursesw"
+    export PANEL_LIBS="-lpanelw -lncursesw"
+fi
 
 # Build a libpython3.x.so, but statically link the interpreter against
 # libpython.
-#
-# For now skip this on macos, because it causes some linker failures. Note that
-# this patch mildly conflicts with the macos-only patch-python-link-modules
-# applied above, so you will need to resolve that conflict if you re-enable
-# this for macos.
-if [[ "${PYBUILD_PLATFORM}" != macos* ]]; then
+# Merged upstream in Python 3.15, https://github.com/python/cpython/pull/133313
+if [ -n "${PYTHON_MEETS_MAXIMUM_VERSION_3_14}" ]; then
     if [ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]; then
         patch -p1 -i "${ROOT}/patch-python-configure-add-enable-static-libpython-for-interpreter.patch"
     else
         patch -p1 -i "${ROOT}/patch-python-configure-add-enable-static-libpython-for-interpreter-${PYTHON_MAJMIN_VERSION}.patch"
     fi
-    CONFIGURE_FLAGS="${CONFIGURE_FLAGS} --enable-static-libpython-for-interpreter"
 fi
+CONFIGURE_FLAGS="${CONFIGURE_FLAGS} --enable-static-libpython-for-interpreter"
 
 if [ "${CC}" = "musl-clang" ]; then
     # In order to build the _blake2 extension module with SSE3+ instructions, we need
@@ -515,6 +526,35 @@ if [ -n "${CPYTHON_OPTIMIZED}" ]; then
     CONFIGURE_FLAGS="${CONFIGURE_FLAGS} --enable-optimizations"
     if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" && -n "${BOLT_CAPABLE}" ]]; then
         CONFIGURE_FLAGS="${CONFIGURE_FLAGS} --enable-bolt"
+
+        # CPython allows overriding the default BOLT flags via configure
+        # environment variables. Use our toolchain-specific skip list, add
+        # additional optimizations, use safe identical code folding, and omit
+        # -use-gnu-stack because it incorrectly removes the PT_GNU_STACK
+        # segment.
+        # https://github.com/python/cpython/issues/128514
+        # https://github.com/python/cpython/pull/134642
+        # https://github.com/llvm/llvm-project/issues/174191
+        # BOLT's allocation combiner can remove required stack allocations in
+        # the HACL hash compressors, leaving frame-pointer-relative accesses
+        # below the x86-64 red zone. Match BOLT's `/N` suffix for local symbols.
+        # https://github.com/astral-sh/uv/issues/20618
+        BOLT_COMMON_FLAGS="-update-debug-sections -skip-funcs=RC4_options/1,sha256_update/.*,sha512_update/.*,PyBlake2_blake2b_compress/.*,PyBlake2_blake2s_compress/.*,update_block.*"
+        BOLT_APPLY_FLAGS="${BOLT_COMMON_FLAGS} \
+-reorder-blocks=ext-tsp \
+-reorder-functions=cdsort \
+-split-functions \
+-split-strategy=cdsplit \
+-icf=safe \
+-inline-all \
+-split-eh \
+-reorder-functions-use-hot-size \
+-peepholes=none \
+-jump-tables=aggressive \
+-inline-ap \
+-indirect-call-promotion=all \
+-dyno-stats \
+-frame-opt=hot"
     fi
 
     # Allow users to enable the experimental JIT on 3.13+
@@ -631,22 +671,9 @@ if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_14}" && -n "${CROSS_COMPILING}" && "$
     PROFILE_TASK="${PROFILE_TASK} --ignore test_strftime_y2k"
 fi
 
-# On 3.14+ `test_json.test_recursion.TestCRecursion.test_highly_nested_objects_decoding` fails during
-# PGO due to RecursionError not being raised as expected. See https://github.com/python/cpython/issues/140125
-if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_14}" ]]; then
-    PROFILE_TASK="${PROFILE_TASK} --ignore test_json"
-fi
-
 # PGO optimized / BOLT instrumented binaries segfault in a test_bytes test. Skip it.
 if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_13}" && "${TARGET_TRIPLE}" == x86_64* ]]; then
     PROFILE_TASK="${PROFILE_TASK} --ignore test.test_bytes.BytesTest.test_from_format"
-fi
-
-# ./configure tries to auto-detect whether it can build 128-bit and 256-bit SIMD helpers for HACL,
-# but on x86-64 that requires v2 and v3 respectively, and on arm64 the performance is bad as noted
-# in the comments, so just don't even try. (We should check if we can make this conditional)
-if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_14}" ]]; then
-    patch -p1 -i "${ROOT}/patch-python-configure-hacl-no-simd.patch"
 fi
 
 # We use ndbm on macOS and BerkeleyDB elsewhere.
@@ -760,6 +787,9 @@ autoconf
 # 3.12 and earlier)
 CFLAGS_JIT="${CFLAGS}"
 
+# JIT stencils should not inherit target-wide stack hardening flags.
+CFLAGS_JIT+=" -fno-stack-protector -fno-stack-clash-protection"
+
 # In 3.14+, the JIT compiler on x86-64 Linux uses a model that conflicts with `-fPIC`, so strip it
 # from the flags. See:
 # - https://github.com/python/cpython/issues/135690
@@ -768,12 +798,14 @@ if [[ -n "${PYTHON_MEETS_MINIMUM_VERSION_3_14}" && "${TARGET_TRIPLE}" == x86_64*
     CFLAGS_JIT="${CFLAGS_JIT//-fPIC/}"
 fi
 
-CFLAGS=$CFLAGS CPPFLAGS=$CFLAGS CFLAGS_JIT=$CFLAGS_JIT LDFLAGS=$LDFLAGS \
+BOLT_COMMON_FLAGS="${BOLT_COMMON_FLAGS:-}" BOLT_APPLY_FLAGS="${BOLT_APPLY_FLAGS:-}" \
+    CFLAGS=$CFLAGS CPPFLAGS=$CFLAGS CFLAGS_JIT=$CFLAGS_JIT LDFLAGS=$LDFLAGS \
     ./configure ${CONFIGURE_FLAGS}
 
 # Supplement produced Makefile with our modifications.
 cat ../Makefile.extra >> Makefile
 
+<<<<<<< HEAD
 # PYSTANDALONE: do a silly dance to temporarily disable the _pystandalone module to avoid compilation issues during regen
 sed -E "${sed_args[@]}" 's/^(_pystandalone .+)/#\1/g' Modules/Setup.local
 rm Modules/config.c
@@ -841,6 +873,22 @@ rm Modules/config.c
 make -j "${NUM_CPUS}" Modules/config.c
 cat ../Makefile.extra >> Makefile
 
+=======
+if [[ "${PYBUILD_PLATFORM}" = macos* && -n "${PYTHON_MEETS_MINIMUM_VERSION_3_12}" ]]; then
+    # configure-derived MODLIBS uses plain -l flags. Hide symbols from bundled
+    # static dependency libraries in both libpython and the interpreter.
+    printf '\nMODLIBS := $(subst -l,-Xlinker -hidden-l,$(MODLIBS))\n' >> Makefile
+fi
+
+# Debian's PPC64LE GCC 6 defaults to PIE but selects the non-PIE startup object unless -pie is
+# passed explicitly. Add it only to LINKFORSHARED, which CPython uses when linking executables.
+# See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=81170.
+# TODO(jjh)Remove when the ppc64le toolchain changes
+if [[ "${TARGET_TRIPLE}" = "ppc64le-unknown-linux-gnu" ]]; then
+    printf '\nLINKFORSHARED += -pie\n' >> Makefile
+fi
+
+>>>>>>> refs/tags/20260825
 make -j "${NUM_CPUS}"
 make -j "${NUM_CPUS}" sharedinstall DESTDIR="${ROOT}/out/python"
 make -j "${NUM_CPUS}" install DESTDIR="${ROOT}/out/python"
@@ -1078,9 +1126,14 @@ replace_in_all("-I%s/deps/include/ncursesw" % tools_path, "")
 replace_in_all("-I%s/deps/include/uuid" % tools_path, "")
 replace_in_all("-I%s/deps/include" % tools_path, "")
 replace_in_all("-L%s/deps/lib" % tools_path, "")
-# See https://github.com/python/cpython/issues/145810#issuecomment-4068139183
-replace_in_all("-LModules/_hacl", "")
-
+linux_uapi_include_arch = os.environ.get("LINUX_UAPI_INCLUDE_ARCH")
+if linux_uapi_include_arch:
+    replace_in_all(
+        "-isystem %s/deps/linux-uapi/usr/include/%s"
+        % (tools_path, linux_uapi_include_arch),
+        "",
+    )
+replace_in_all("-isystem %s/deps/linux-uapi/usr/include" % tools_path, "")
 EOF
 
 ${BUILD_PYTHON} "${ROOT}/hack_sysconfig.py" "${ROOT}/out/python"
@@ -1363,7 +1416,7 @@ if [ -d "${TOOLS_PATH}/deps/lib/tcl9" ]; then
     # Copy tcl/tk resources needed by tkinter.
     mkdir "${ROOT}/out/python/install/lib/tcl"
     # Keep this list in sync with tcl_library_paths.
-    for source in ${TOOLS_PATH}/deps/lib/{itcl4.3.5,tcl9,tcl9.0,thread3.0.4,tk9.0}; do
+    for source in ${TOOLS_PATH}/deps/lib/{itcl4.3.8,tcl9,tcl9.0,thread3.0.6,tk9.0}; do
         cp -av "$source" "${ROOT}/out/python/install/lib/"
     done
 
@@ -1375,6 +1428,13 @@ if [ -d "${TOOLS_PATH}/deps/lib/tcl9" ]; then
         fi
     )
 fi
+
+# Prune the tk demos which are > 1 MB and not used
+rm -rf "${ROOT}/out/python/install/lib/tk9.0/demos"
+
+# Prune the tcl/tk translations
+rm -rf "${ROOT}/out/python/install/lib/tcl9.0/msgs"
+rm -rf "${ROOT}/out/python/install/lib/tk9.0/msgs"
 
 # Copy the terminfo database if present.
 if [ -d "${TOOLS_PATH}/deps/usr/share/terminfo" ]; then
