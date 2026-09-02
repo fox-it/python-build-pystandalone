@@ -20,13 +20,19 @@ import zstandard
 from pythonbuild.buildenv import build_environment
 from pythonbuild.cpython import (
     STDLIB_TEST_PACKAGES,
+    configured_extension_modules,
     derive_setup_local,
     extension_modules_config,
     meets_python_maximum_version,
     meets_python_minimum_version,
     parse_setup_line,
 )
-from pythonbuild.docker import build_docker_image, get_image, write_dockerfiles
+from pythonbuild.docker import (
+    build_docker_image,
+    docker_platform_from_host_platform,
+    get_image,
+    write_dockerfiles,
+)
 from pythonbuild.downloads import DOWNLOADS
 from pythonbuild.logging import log, set_logger
 from pythonbuild.utils import (
@@ -34,6 +40,7 @@ from pythonbuild.utils import (
     add_licenses_to_extension_entry,
     clang_toolchain,
     create_tar_from_directory,
+    current_host_platform,
     download_entry,
     get_target_settings,
     get_targets,
@@ -94,27 +101,41 @@ def add_target_env(env, build_platform, target_triple, build_env, build_options)
     extra_host_cflags = []
     extra_host_ldflags = []
 
-    # Add compiler-rt for aarch64-musl to resolve missing builtins
+    # aarch64 libgcc is built against glibc and initializes LSE atomics using
+    # __getauxval, which musl does not export.
+    # Use compiler-rt instead, which uses the public getauxval interface.
     if target_triple == "aarch64-unknown-linux-musl":
         extra_target_cflags.append("--rtlib=compiler-rt")
         extra_target_ldflags.append("--rtlib=compiler-rt")
 
     if build_platform.startswith("linux_"):
-        machine = platform.machine()
+        # autoconf is not aware of microarch triples. Normalize those out:
+        # we force targeting via -march CFLAG.
+        env["TARGET_TRIPLE"] = (
+            target_triple.replace("x86_64_v2-", "x86_64-")
+            .replace("x86_64_v3-", "x86_64-")
+            .replace("x86_64_v4-", "x86_64-")
+        )
 
-        # arm64 allows building for Linux on a macOS host using Docker
-        if machine == "aarch64" or machine == "arm64":
-            env["BUILD_TRIPLE"] = "aarch64-unknown-linux-gnu"
-            env["TARGET_TRIPLE"] = target_triple
-        elif machine == "x86_64":
-            env["BUILD_TRIPLE"] = "x86_64-unknown-linux-gnu"
-            env["TARGET_TRIPLE"] = (
-                target_triple.replace("x86_64_v2-", "x86_64-")
-                .replace("x86_64_v3-", "x86_64-")
-                .replace("x86_64_v4-", "x86_64-")
-            )
+        # On macOS, we support building Linux in a virtualized container that
+        # always matches the target platform. Set build/host triple to whatever
+        # we're building.
+        #
+        # Note: we always use the *-gnu triple otherwise autoconf can have
+        # trouble reasoning about cross-compiling since its detected triple from
+        # our build environment is always GNU based.
+        if current_host_platform().startswith("macos_"):
+            env["BUILD_TRIPLE"] = env["TARGET_TRIPLE"].replace("-musl", "-gnu")
         else:
-            raise Exception("unhandled Linux machine value: %s" % machine)
+            # Otherwise assume the container environment matches the machine
+            # type of the current process.
+            host_machine = platform.machine()
+            if host_machine == "aarch64" or host_machine == "arm64":
+                env["BUILD_TRIPLE"] = "aarch64-unknown-linux-gnu"
+            elif host_machine == "x86_64":
+                env["BUILD_TRIPLE"] = "x86_64-unknown-linux-gnu"
+            else:
+                raise Exception("unhandled Linux machine value: %s" % host_machine)
 
         # This will make x86_64_v2, etc count as cross-compiling. This is
         # semantically correct, since the current machine may not support
@@ -209,6 +230,11 @@ def add_target_env(env, build_platform, target_triple, build_env, build_options)
         extra_host_ldflags.extend(["-isysroot", host_sdk_path])
     else:
         raise Exception("unhandled build platform: %s" % build_platform)
+
+    if "debug" in build_options and "-linux-" in target_triple:
+        # Fortification requires optimization and is ineffective with debug's -O0. Keep this last
+        # so it overrides any configured fortification level.
+        extra_target_cflags.append("-U_FORTIFY_SOURCE")
 
     env["EXTRA_HOST_CFLAGS"] = " ".join(extra_host_cflags)
     env["EXTRA_HOST_LDFLAGS"] = " ".join(extra_host_ldflags)
@@ -637,7 +663,9 @@ def python_build_info(
 
         objs = []
 
-        for obj in sorted(d["posix_obj_paths"]):
+        object_paths = d["posix_obj_paths"] | info.get("archive_obj_paths", set())
+
+        for obj in sorted(object_paths):
             obj = pathlib.Path("build") / obj
             log("adding object file %s for extension %s" % (obj, extension))
             objs.append(str(obj))
@@ -659,6 +687,10 @@ def python_build_info(
             # annotations.
             if libname.endswith(".a"):
                 continue
+
+            # The macOS SDK's readline compatibility stub resolves to libedit.
+            if platform.startswith("macos_") and libname == "readline":
+                libname = "edit"
 
             log("adding library %s for extension %s" % (libname, extension))
 
@@ -751,7 +783,6 @@ def build_cpython(
         extension_modules=ems,
     )
 
-    enabled_extensions = setup["extensions"]
     setup_local_content = setup["setup_local"]
     extra_make_content = setup["make_data"]
 
@@ -842,6 +873,10 @@ def build_cpython(
             "TOOLCHAIN": "clang-%s" % host_platform,
         }
 
+        # Use modern kernel UAPI headers without changing the target's libc.
+        if linux_uapi_include_arch := settings.get("linux_uapi_include_arch"):
+            env["LINUX_UAPI_INCLUDE_ARCH"] = linux_uapi_include_arch
+
         # Set environment variables allowing convenient testing for Python
         # version ranges.
         for v in ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15"):
@@ -915,6 +950,27 @@ def build_cpython(
 
         extra_metadata = json.loads(build_env.get_file("metadata.json"))
 
+        if meets_python_minimum_version(python_version, "3.12"):
+            setup_directory = "out/python/build/Modules"
+            config_directory = extra_metadata["python_stdlib_platform_config"]
+
+            enabled_extensions = configured_extension_modules(
+                python_version=python_version,
+                setup_files=[
+                    build_env.get_file(f"{setup_directory}/Setup.local"),
+                    build_env.get_file(f"{setup_directory}/Setup.stdlib"),
+                    build_env.get_file(f"{setup_directory}/Setup.bootstrap"),
+                    build_env.get_file(f"{setup_directory}/Setup"),
+                ],
+                config_c=build_env.get_file(f"{setup_directory}/config.c"),
+                makefile=build_env.get_file(f"out/python/{config_directory}/Makefile"),
+                config_vars=extra_metadata["python_config_vars"],
+                extension_modules=setup["extensions"],
+            )
+        else:
+            # TODO: Remove YAML-derived extension metadata when Python 3.11 is dropped.
+            enabled_extensions = setup["extensions"]
+
         # TODO: Remove `optimizations` in the future, deprecated in favor of
         # `build_options` in metadata version 8.
         optimizations = build_options.replace("freethreaded+", "")
@@ -952,8 +1008,8 @@ def build_cpython(
 
         python_info["tcl_library_path"] = "install/lib"
         python_info["tcl_library_paths"] = [
-            "itcl4.3.5",
-            "thread3.0.4",
+            "itcl4.3.8",
+            "thread3.0.6",
             "tk9.0",
         ]
 
@@ -989,16 +1045,6 @@ def main():
     BUILD.mkdir(exist_ok=True)
     DOWNLOADS_PATH.mkdir(exist_ok=True)
     (BUILD / "logs").mkdir(exist_ok=True)
-
-    if os.environ.get("PYBUILD_NO_DOCKER"):
-        client = None
-    else:
-        try:
-            client = docker.from_env(timeout=600)
-            client.ping()
-        except Exception as e:
-            print("unable to connect to Docker: %s" % e, file=sys.stderr)
-            return 1
 
     # Note these arguments must be synced with `build-main.py`
     parser = argparse.ArgumentParser()
@@ -1060,6 +1106,17 @@ def main():
     python_host_version = args.python_host_version
 
     settings = get_target_settings(TARGETS_CONFIG, target_triple)
+
+    if os.environ.get("PYBUILD_NO_DOCKER"):
+        client = None
+    else:
+        try:
+            client = docker.from_env(timeout=600)
+            client.ping()
+            client._pbs_platform = docker_platform_from_host_platform(host_platform)
+        except Exception as e:
+            print("unable to connect to Docker: %s" % e, file=sys.stderr)
+            return 1
 
     if args.action == "dockerfiles":
         log_name = "dockerfiles"
@@ -1166,14 +1223,15 @@ def main():
             "bdb",
             "bzip2",
             "expat",
-            "libffi-3.3",
             "libffi",
             "libpthread-stubs",
+            "linux-uapi",
             "m4",
             "mpdecimal",
             "ncurses",
             "openssl-3.5",
             "patchelf",
+            "pkgconf",
             "sqlite",
             "tcl",
             "uuid",
@@ -1184,7 +1242,7 @@ def main():
             "zlib",
             "zstd",
         ):
-            tools_path = "host" if action in ("m4", "patchelf") else "deps"
+            tools_path = "host" if action in ("m4", "patchelf", "pkgconf") else "deps"
             extra_archives = {
                 "tcl": {"zlib"},
             }.get(action)
